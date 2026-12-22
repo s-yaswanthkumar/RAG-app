@@ -1,0 +1,52 @@
+[
+  {
+    "id": 1,
+    "tag": "Attendance",
+    "question": "What is the minimum attendance needed for course promotion and to write the semester-end exam?"
+  },
+  {
+    "id": 2,
+    "tag": "Condonation",
+    "question": "I have 78% attendance because of a medical emergency. Can I write the semester-end exam, what must I do, and will I get attendance marks?"
+  },
+  {
+    "id": 3,
+    "tag": "Evaluation Split",
+    "question": "In the College of Engineering, how are marks split between Semester-In and Semester-End evaluation, and what is needed to pass?"
+  },
+  {
+    "id": 4,
+    "tag": "Grading Scale",
+    "question": "Under absolute grading, what letter grade and grade point does 72% get? When can relative grading be used?"
+  },
+  {
+    "id": 5,
+    "tag": "Distinction",
+    "question": "What are the conditions for First Class with Distinction, and does taking a supplementary exam affect it?"
+  },
+  {
+    "id": 6,
+    "tag": "Betterment",
+    "question": "Who is eligible for a betterment exam, and how does it affect an Honors degree?"
+  },
+  {
+    "id": 7,
+    "tag": "Credit Limits",
+    "question": "What is the maximum number of credits I can register for in a regular semester and in the summer term?"
+  },
+  {
+    "id": 8,
+    "tag": "Minor vs Double Major",
+    "question": "What is the difference between a Minor degree and a Double Major in additional credits required?"
+  },
+  {
+    "id": 9,
+    "tag": "Malpractice",
+    "question": "What are the penalties for copying from unauthorised material and for impersonation in an examination?"
+  },
+  {
+    "id": 10,
+    "tag": "Branch Change",
+    "question": "Can I change my branch? Who is eligible, and from which semester does the change take effect?"
+  }
+]

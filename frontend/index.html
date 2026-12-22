@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KLH Academic Rules Assistant</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-header">
+      <div class="header-left">
+        <button id="sidebarToggleBtn" class="icon-btn mobile-only" aria-label="Toggle sidebar" title="Toggle sidebar">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+          </svg>
+        </button>
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">KLH Academic Rules Assistant</h1>
+          <p class="brand-subtitle">Strictly Grounded RAG Portal &middot; MongoDB Vector Store</p>
+        </div>
+      </div>
+
+      <div class="header-badges">
+        <div id="activeDocBadge" class="status-pill doc-pill" title="Active ingested document">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+          </svg>
+          <span id="activeDocText">No document ingested</span>
+        </div>
+
+        <button id="mongoStatusBadge" class="status-pill mongo-pill checking" title="Click to refresh status">
+          <span class="status-dot"></span>
+          <span id="mongoStatusText">Checking MongoDB...</span>
+        </button>
+
+        <div id="llmBadge" class="status-pill llm-pill" title="Configured LLM provider">
+          <span id="llmBadgeText">Gemini</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Layout -->
+    <div class="workspace">
+      <!-- Sidebar -->
+      <aside id="sidebar" class="sidebar">
+        <!-- PDF Upload & Ingestion Panel -->
+        <section class="panel-card">
+          <div class="panel-header">
+            <h2>Document Ingestion</h2>
+            <span class="mini-tag">MongoDB</span>
+          </div>
+
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload PDF file">
+            <input id="pdfInput" type="file" accept=".pdf,application/pdf" hidden />
+            <div class="dropzone-icon" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+            </div>
+            <p class="dropzone-title">Drop academic rules PDF here</p>
+            <p class="dropzone-hint">or <span class="link-text">browse files</span> (e.g., KLH_Document.pdf)</p>
+          </div>
+
+          <div id="selectedFileBar" class="selected-file hidden">
+            <div class="selected-file-info">
+              <span class="file-name" id="selectedFileName"></span>
+              <span class="file-size" id="selectedFileSize"></span>
+            </div>
+            <button id="removeFileBtn" class="icon-btn" title="Remove selected file" aria-label="Remove selected file">&times;</button>
+          </div>
+
+          <label class="checkbox-row">
+            <input id="replaceExistingChk" type="checkbox" checked />
+            <span>Replace existing chunks for same PDF</span>
+          </label>
+
+          <button id="ingestBtn" class="btn btn-primary full-width" disabled>
+            Ingest to MongoDB
+          </button>
+
+          <!-- Progress tracker -->
+          <div id="ingestProgressBox" class="progress-box hidden">
+            <div class="progress-top">
+              <span id="ingestStageLabel">Preparing...</span>
+              <span id="ingestPercentLabel">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="ingestProgressFill" class="progress-fill" style="width: 0%;"></div>
+            </div>
+            <p id="ingestMessage" class="progress-message"></p>
+          </div>
+
+          <!-- Ingestion feedback -->
+          <div id="ingestAlert" class="inline-alert hidden"></div>
+
+          <!-- Live Stats -->
+          <div class="stats-grid">
+            <div class="stat-box">
+              <span class="stat-label">Pages</span>
+              <span id="statPages" class="stat-value">0</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Chunks</span>
+              <span id="statChunks" class="stat-value">0</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Tables</span>
+              <span id="statTables" class="stat-value">0</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Text</span>
+              <span id="statText" class="stat-value">0</span>
+            </div>
+          </div>
+
+          <button id="clearChunksBtn" class="btn btn-danger-outline full-width">
+            Clear Existing Chunks
+          </button>
+        </section>
+
+        <!-- Document Filter (when multiple PDFs exist) -->
+        <section id="docFilterSection" class="panel-card hidden">
+          <div class="panel-header">
+            <h2>Active Document Scope</h2>
+          </div>
+          <select id="docFilterSelect" class="doc-select" aria-label="Filter retrieval by document">
+            <option value="">All ingested documents</option>
+          </select>
+        </section>
+
+        <!-- Quick-Test Evaluation Questions -->
+        <section class="panel-card eval-panel">
+          <div class="panel-header">
+            <h2>Quick-Test Questions</h2>
+            <span class="mini-tag">10 Eval</span>
+          </div>
+          <p class="panel-desc">One-click live RAG tests (no hardcoded answers). Edit in <code>eval_questions.json</code>.</p>
+          <div id="evalQuestionsList" class="eval-list">
+            <div class="eval-loading">Loading evaluation questions...</div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Mobile backdrop -->
+      <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
+      <!-- Main Chat Area -->
+      <main class="chat-area">
+        <div id="chatMessages" class="chat-messages">
+          <!-- Welcome Card -->
+          <div id="welcomeState" class="welcome-state">
+            <div class="welcome-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+            </div>
+            <h2>Ask anything about Academic Regulations</h2>
+            <p class="welcome-copy">
+              Upload and ingest a regulations PDF into MongoDB using the sidebar.
+              Every answer is retrieved via local <code>all-MiniLM-L6-v2</code> embeddings +
+              cosine similarity with exact-term boosting, and strictly grounded with
+              <strong>Section Name</strong> and <strong>Page Number</strong> citations.
+            </p>
+            <div class="welcome-pillars">
+              <div class="pillar">
+                <strong>Hybrid Parsing</strong>
+                <span>Text + Markdown tables via pdfplumber &amp; PyMuPDF</span>
+              </div>
+              <div class="pillar">
+                <strong>Zero Hallucinations</strong>
+                <span>Exact refusal when information is absent</span>
+              </div>
+              <div class="pillar">
+                <strong>Source Transparency</strong>
+                <span>Inspect top 6 MongoDB chunks &amp; scores</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Chat Composer -->
+        <footer class="composer-bar">
+          <form id="chatForm" class="composer-form">
+            <textarea
+              id="questionInput"
+              rows="1"
+              placeholder="Ask about attendance, grading scale, betterment, Double Major, impersonation..."
+              maxlength="1000"
+              aria-label="Ask a question about academic regulations"
+            ></textarea>
+            <div class="composer-actions">
+              <button id="clearChatBtn" type="button" class="btn btn-ghost" title="Clear chat history">
+                Clear
+              </button>
+              <button id="sendBtn" type="submit" class="btn btn-primary send-btn">
+                <span>Ask</span>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <line x1="22" y1="2" x2="11" y2="13"></line>
+                  <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+                </svg>
+              </button>
+            </div>
+          </form>
+          <p class="composer-footnote">
+            Grounded exclusively in MongoDB <code id="collectionFootnote">RAG_app</code> &middot; Shift+Enter for new line
+          </p>
+        </footer>
+      </main>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
