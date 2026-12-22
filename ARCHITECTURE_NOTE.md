@@ -5,10 +5,10 @@
 ```text
 PDF Upload ──► pdfplumber (Tables → GFM Markdown) + PyMuPDF (Text & Headings)
            ──► Section/Page-Aware Semantic Chunking (~800 chars, 150 overlap; tables intact)
-           ──► Local SentenceTransformers (all-MiniLM-L6-v2, 384-d, L2-normalized)
-           ──► MongoDB `academic_chunks` ({doc_name, page_number, section_name, content, embedding, is_table})
+           ──► Gemini Embedding API (gemini-embedding-001, 768-d, L2-normalized)
+           ──► MongoDB `RAG_app` ({doc_name, page_number, printed_page, section_name, content, embedding, is_table})
 
-User Query ──► Local Query Embedding (all-MiniLM-L6-v2)
+User Query ──► Gemini Query Embedding (gemini-embedding-001, task_type=RETRIEVAL_QUERY)
            ──► NumPy Cosine Similarity + Exact-Term/Number Keyword Boost (Top-6)
            ──► Strict Grounding Prompt + Gemini 2.5 Flash (temperature=0.0)
            ──► Cited Answer + Collapsible Source Evidence Panel
@@ -28,7 +28,7 @@ To prevent this, `backend/ingest.py` pairs **two complementary parsers** per pag
 - **Adaptive Heading Detection:** A first pass computes the document's dominant body font size. Lines significantly larger, bold and title-like, or matching regulation numbering patterns (`SECTION`, `CHAPTER`, `ANNEXURE`, `1.2.3 ...`) update `current_section`, which carries forward across pages until the next heading appears.
 - **Overlapping Text Chunks (`CHUNK_SIZE = 800`, `CHUNK_OVERLAP = 150`):** Text buffers flush on section changes, page boundaries (keeping `page_number` exact for every chunk), and before/after tables. Long sections split on paragraph → sentence → word boundaries with ~150-character word-aligned tail overlap to avoid severing rules mid-clause.
 - **Intact Table Chunks (`is_table: true`):** Tables remain whole inside dedicated chunks (up to 2,400 chars) so grading scales and evaluation splits are never split mid-row. Trailing captions (e.g., `Table 3.1: Grading System`) are attached above the table. Oversized tables split by rows while repeating the Markdown header + separator row in every chunk.
-- **Local Zero-Rate-Limit Embeddings:** Each chunk is embedded as `"Section: <section_name>\n<content>"` using `all-MiniLM-L6-v2` (384-d, L2-normalized), enabling fast local ingestion with zero external embedding API quotas.
+- **Lightweight Serverless Embeddings (`gemini-embedding-001`, 768-d):** Each chunk is embedded as `"Section: <section_name>\n<content>"` using `gemini-embedding-001` (`task_type="RETRIEVAL_DOCUMENT"`, L2-normalized). Removing `torch` and `transformers` keeps the deployment bundle under Vercel's 250 MB serverless limit with fast cold starts and zero GPU/RAM overhead.
 
 ## 4. MongoDB Storage & Hybrid Retrieval
 

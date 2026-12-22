@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 from typing import Any, Optional
 
@@ -248,14 +249,31 @@ def _compute_keyword_boost(
 # Retrieval from MongoDB via NumPy Cosine Similarity
 # ---------------------------------------------------------------------------
 
-def retrieve_top_chunks(
-    query: str,
-    top_k: int = config.TOP_K,
-    doc_name: Optional[str] = None,
-) -> list[dict[str, Any]]:
-    """Retrieve the top-k most relevant chunks from MongoDB using NumPy cosine
-    similarity plus a lightweight keyword/exact-number boost.
-    """
+# Lightweight in-process retrieval cache (speeds up warm Vercel & local requests)
+_cache_lock = threading.Lock()
+_retrieval_cache: dict[str, tuple[float, list[dict[str, Any]], np.ndarray]] = {}
+_CACHE_TTL_SECONDS = 30.0
+
+
+def invalidate_retrieval_cache() -> None:
+    """Clear the cached chunk/embedding matrix (call after upload or clear)."""
+    with _cache_lock:
+        _retrieval_cache.clear()
+
+
+def _load_chunks_and_matrix(
+    doc_name: Optional[str],
+    expected_dim: int,
+) -> tuple[list[dict[str, Any]], np.ndarray]:
+    """Fetch chunks from MongoDB (with short TTL cache) and build normalized matrix."""
+    cache_key = f"{(doc_name or '').strip()}|{expected_dim}"
+    now = time.monotonic()
+
+    with _cache_lock:
+        entry = _retrieval_cache.get(cache_key)
+        if entry and (now - entry[0]) < _CACHE_TTL_SECONDS:
+            return entry[1], entry[2]
+
     collection = get_mongo_collection()
     mongo_filter: dict[str, Any] = {}
     if doc_name and doc_name.strip():
@@ -277,28 +295,44 @@ def retrieve_top_chunks(
         )
     )
 
-    if not docs:
-        return []
-
-    # Filter out any malformed records lacking valid embeddings
     valid_docs: list[dict[str, Any]] = []
     emb_list: list[list[float]] = []
     for d in docs:
         emb = d.get("embedding")
-        if isinstance(emb, list) and len(emb) > 0:
-            valid_docs.append(d)
+        if isinstance(emb, list) and len(emb) == expected_dim:
+            # Strip raw embedding from cached metadata dict to save memory
+            doc_meta = {k: v for k, v in d.items() if k != "embedding"}
+            valid_docs.append(doc_meta)
             emb_list.append(emb)
 
     if not valid_docs:
-        return []
+        return [], np.empty((0, expected_dim), dtype=np.float32)
 
     matrix = np.asarray(emb_list, dtype=np.float32)
-    q_vec = embed_query(query)
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    norms = np.where(norms == 0, 1e-12, norms)
+    norm_matrix = (matrix / norms).astype(np.float32)
 
-    # Safe L2 normalization so cosine similarity is exact even for unnormalized vectors
-    matrix_norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-    matrix_norms = np.where(matrix_norms == 0, 1e-12, matrix_norms)
-    norm_matrix = matrix / matrix_norms
+    with _cache_lock:
+        _retrieval_cache[cache_key] = (now, valid_docs, norm_matrix)
+
+    return valid_docs, norm_matrix
+
+
+def retrieve_top_chunks(
+    query: str,
+    top_k: int = config.TOP_K,
+    doc_name: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Retrieve the top-k most relevant chunks from MongoDB using NumPy cosine
+    similarity plus a lightweight keyword/exact-number boost.
+    """
+    q_vec = embed_query(query)
+    expected_dim = len(q_vec)
+
+    valid_docs, norm_matrix = _load_chunks_and_matrix(doc_name=doc_name, expected_dim=expected_dim)
+    if not valid_docs:
+        return []
 
     q_norm = np.linalg.norm(q_vec)
     norm_q = q_vec / (q_norm if q_norm > 0 else 1e-12)
@@ -378,7 +412,7 @@ def format_context_for_llm(chunks: list[dict[str, Any]]) -> str:
 # ---------------------------------------------------------------------------
 
 def _generate_with_gemini(system_prompt: str, user_prompt: str) -> tuple[str, str]:
-    """Call Google Gemini via the official google-genai SDK."""
+    """Call Google Gemini via the official google-genai SDK with transient retry."""
     if not config.GEMINI_API_KEY:
         raise ValueError(
             "GEMINI_API_KEY is not configured. Add it to your .env file and restart the server."
@@ -388,20 +422,34 @@ def _generate_with_gemini(system_prompt: str, user_prompt: str) -> tuple[str, st
     from google.genai import types
 
     client = genai.Client(api_key=config.GEMINI_API_KEY)
-    response = client.models.generate_content(
-        model=config.GEMINI_MODEL,
-        contents=user_prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            temperature=0.0,
-            top_p=0.9,
-        ),
-    )
+    last_err: Optional[Exception] = None
 
-    text = (getattr(response, "text", None) or "").strip()
-    if not text:
-        return config.NOT_AVAILABLE_MESSAGE, config.GEMINI_MODEL
-    return text, config.GEMINI_MODEL
+    for attempt in range(3):
+        try:
+            response = client.models.generate_content(
+                model=config.GEMINI_MODEL,
+                contents=user_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_prompt,
+                    temperature=0.0,
+                    top_p=0.9,
+                ),
+            )
+            text = (getattr(response, "text", None) or "").strip()
+            if not text:
+                return config.NOT_AVAILABLE_MESSAGE, config.GEMINI_MODEL
+            return text, config.GEMINI_MODEL
+        except Exception as exc:
+            last_err = exc
+            err_msg = str(exc)
+            if any(code in err_msg for code in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "500")):
+                wait_s = 1.5 * (attempt + 1)
+                logger.warning("Gemini generate transient error (attempt %d/3); retrying in %.1fs: %s", attempt + 1, wait_s, err_msg[:160])
+                time.sleep(wait_s)
+                continue
+            raise
+
+    raise last_err  # type: ignore[misc]
 
 
 def _generate_with_groq(system_prompt: str, user_prompt: str) -> tuple[str, str]:

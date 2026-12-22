@@ -21,7 +21,7 @@ from backend.ingest import (
     get_ingest_progress,
     ingest_pdf_to_mongodb,
 )
-from backend.rag import answer_question
+from backend.rag import answer_question, invalidate_retrieval_cache
 
 logging.basicConfig(
     level=logging.INFO,
@@ -121,6 +121,7 @@ async def upload_pdf(
             doc_name=filename,
             replace_existing=replace_existing,
         )
+        invalidate_retrieval_cache()
         return JSONResponse(content=result)
 
     except HTTPException:
@@ -161,6 +162,7 @@ def clear_chunks(payload: Optional[ClearRequest] = None):
     try:
         doc_name = payload.doc_name if payload else None
         result = clear_all_chunks(doc_name=doc_name)
+        invalidate_retrieval_cache()
         return JSONResponse(content=result)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -174,6 +176,7 @@ def clear_chunks_delete(doc_name: Optional[str] = None):
     """DELETE alias for `/clear` for convenience."""
     try:
         result = clear_all_chunks(doc_name=doc_name)
+        invalidate_retrieval_cache()
         return JSONResponse(content=result)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

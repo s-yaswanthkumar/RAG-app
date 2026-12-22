@@ -5,7 +5,7 @@ A production-ready Retrieval-Augmented Generation (RAG) web portal for querying 
 ## Architecture Overview
 
 - **Backend:** FastAPI (`backend/main.py`)
-  - `backend/ingest.py` — Hybrid `pdfplumber` (tables → Markdown) + `PyMuPDF` (font-aware text & section headings), semantic overlapping chunking (`~800` chars / `150` overlap), local `all-MiniLM-L6-v2` embeddings (via direct `transformers` + `torch` mean pooling to avoid `pyarrow` crashes on Python 3.14/Windows), MongoDB batch storage (`RAG_app`).
+  - `backend/ingest.py` — Hybrid `pdfplumber` (tables → Markdown) + `PyMuPDF` (color/font-aware text & section headings, Vision OCR for embedded image tables, cross-page clause stitching), semantic overlapping chunking (`~800` chars / `150` overlap), **Gemini Embedding API (`gemini-embedding-001`, 768-d, L2-normalized)** for lightweight serverless/Vercel deployment, MongoDB batch storage (`RAG_app`).
   - `backend/rag.py` — NumPy cosine similarity retrieval over MongoDB + lightweight exact-term/number keyword boosting (top 6 chunks), modular LLM generation (`gemini-2.5-flash` via `google-genai`; swappable to Groq).
   - `backend/config.py` — Centralized `.env` configuration.
 - **Frontend:** Responsive HTML/CSS/JS portal (`frontend/`) served directly by FastAPI (zero Node build step required).
@@ -17,6 +17,8 @@ A production-ready Retrieval-Augmented Generation (RAG) web portal for querying 
 ## Project Structure
 
 ```text
+├── api/
+│   └── index.py             # Vercel Serverless entrypoint
 ├── backend/
 │   ├── __init__.py
 │   ├── config.py
@@ -28,6 +30,7 @@ A production-ready Retrieval-Augmented Generation (RAG) web portal for querying 
 │   ├── styles.css
 │   ├── app.js
 │   └── eval_questions.json
+├── vercel.json              # Vercel deployment config (60s timeout, bundles frontend/backend)
 ├── .env.example
 ├── .gitignore
 ├── requirements.txt
@@ -88,6 +91,24 @@ Open **http://localhost:8000** in your browser. Interactive API docs are availab
 | `POST` | `/upload` | Multipart PDF upload (`file`, optional `replace_existing=true`). Extracts text/tables, embeds locally, stores in MongoDB. |
 | `POST` | `/chat` | JSON `{ "question": "...", "doc_name": null, "top_k": 6 }`. Retrieves top 6 chunks and returns a strictly grounded answer + sources. |
 | `POST` / `DELETE` | `/clear` | Deletes stored chunks from `academic_chunks` (all, or filtered by `doc_name`). |
+
+## Deploy to Vercel (via GitHub Import)
+
+This repo is pre-configured for zero-config Vercel deployment (`api/index.py`, `vercel.json`, and lightweight `gemini-embedding-001` embeddings — no `torch` or `transformers`):
+
+1. Go to **https://vercel.com/new** and import **`s-yaswanthkumar/RAG-app`**.
+2. Under **Environment Variables**, add:
+   - `MONGODB_URI` — your MongoDB Atlas connection string
+   - `MONGODB_DB_NAME` — `GENesis_db`
+   - `MONGODB_COLLECTION` — `RAG_app`
+   - `GEMINI_API_KEY` — your Google Gemini API key
+   - `GEMINI_MODEL` — `gemini-2.5-flash`
+   - `EMBEDDING_MODEL_NAME` — `gemini-embedding-001`
+   - `EMBEDDING_DIM` — `768`
+3. In **MongoDB Atlas → Network Access**, allow `0.0.0.0/0` so Vercel serverless IPs can connect.
+4. Click **Deploy**.
+
+> **Note:** Vercel Serverless Functions have a 4.5 MB request body limit and 60s max duration on Hobby/Pro. Gemini's Free Tier caps embeddings at 100 chunks/min, so large PDFs (like a 28-page handbook) should be ingested locally against the same MongoDB database; live querying (`/chat`) on Vercel uses only 1 embedding call per query and responds in seconds.
 
 ## MongoDB Document Schema (`GENesis_db.RAG_app`)
 

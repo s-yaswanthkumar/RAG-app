@@ -28,9 +28,6 @@ logger = logging.getLogger(__name__)
 # Shared lazy singletons for Embeddings & MongoDB
 # ---------------------------------------------------------------------------
 
-_model_lock = threading.Lock()
-_embedding_model = None
-
 _mongo_lock = threading.Lock()
 _mongo_client: Optional[MongoClient] = None
 _mongo_uri_in_use: Optional[str] = None
@@ -59,79 +56,115 @@ def get_ingest_progress() -> dict[str, Any]:
         return dict(_ingest_progress)
 
 
-class _LocalMiniLMEmbedder:
-    """Direct transformers + torch loader for sentence-transformers/all-MiniLM-L6-v2.
+def _get_genai_client():
+    """Return a configured google-genai Client for Gemini embeddings."""
+    if not config.GEMINI_API_KEY:
+        raise ValueError(
+            "GEMINI_API_KEY is not configured. Add it to your environment / .env file."
+        )
+    from google import genai
 
-    Produces mathematically identical mean-pooled, L2-normalized 384-d embeddings
-    without importing sentence_transformers/datasets/pyarrow (which can trigger
-    a native access violation on Python 3.14 / Windows).
+    return genai.Client(api_key=config.GEMINI_API_KEY)
+
+
+def _l2_normalize_matrix(arr: np.ndarray) -> np.ndarray:
+    norms = np.linalg.norm(arr, axis=1, keepdims=True)
+    norms = np.where(norms == 0, 1e-12, norms)
+    return (arr / norms).astype(np.float32)
+
+
+def _parse_retry_delay_seconds(exc: Exception, default: float = 20.0) -> float:
+    """Extract retry delay seconds from a Gemini 429 RESOURCE_EXHAUSTED error message."""
+    msg = str(exc)
+    m = re.search(r"retry in\s+(\d+(?:\.\d+)?)\s*s", msg, re.IGNORECASE)
+    if m:
+        return min(75.0, float(m.group(1)) + 2.0)
+    m2 = re.search(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+)", msg, re.IGNORECASE)
+    if m2:
+        return min(75.0, float(m2.group(1)) + 2.0)
+    return default
+
+
+def embed_texts(texts: list[str], batch_size: int = 40) -> list[list[float]]:
+    """Compute L2-normalized dense vector embeddings via Gemini Embedding API.
+
+    Respects Free Tier rate limits (100 embed requests/min) by parsing server-provided
+    retry delays and retrying automatically on HTTP 429 / transient errors.
     """
-
-    def __init__(self, model_name: str):
-        import torch
-        from transformers import AutoModel, AutoTokenizer
-
-        repo_id = model_name if "/" in model_name else f"sentence-transformers/{model_name}"
-        self._torch = torch
-        self._tokenizer = AutoTokenizer.from_pretrained(repo_id)
-        self._model = AutoModel.from_pretrained(repo_id)
-        self._model.eval()
-
-    def encode(self, texts: list[str], batch_size: int = 32, normalize_embeddings: bool = True) -> np.ndarray:
-        torch = self._torch
-        all_vecs: list[np.ndarray] = []
-
-        with torch.no_grad():
-            for start in range(0, len(texts), batch_size):
-                batch = texts[start : start + batch_size]
-                encoded = self._tokenizer(
-                    batch,
-                    padding=True,
-                    truncation=True,
-                    max_length=256,
-                    return_tensors="pt",
-                )
-                outputs = self._model(**encoded)
-                token_embeddings = outputs.last_hidden_state
-                attention_mask = encoded["attention_mask"].unsqueeze(-1).expand(token_embeddings.size()).float()
-                summed = torch.sum(token_embeddings * attention_mask, dim=1)
-                counts = torch.clamp(attention_mask.sum(dim=1), min=1e-9)
-                pooled = summed / counts
-                if normalize_embeddings:
-                    pooled = torch.nn.functional.normalize(pooled, p=2, dim=1)
-                all_vecs.append(pooled.cpu().numpy().astype(np.float32))
-
-        if not all_vecs:
-            return np.empty((0, 384), dtype=np.float32)
-        return np.vstack(all_vecs)
-
-
-def get_embedding_model() -> _LocalMiniLMEmbedder:
-    """Lazily load all-MiniLM-L6-v2 once per process (no pyarrow dependency)."""
-    global _embedding_model
-    if _embedding_model is None:
-        with _model_lock:
-            if _embedding_model is None:
-                logger.info("Loading embedding model: %s", config.EMBEDDING_MODEL_NAME)
-                _embedding_model = _LocalMiniLMEmbedder(config.EMBEDDING_MODEL_NAME)
-                logger.info("Embedding model loaded successfully.")
-    return _embedding_model
-
-
-def embed_texts(texts: list[str], batch_size: int = 32) -> list[list[float]]:
-    """Compute L2-normalized dense vector embeddings as Python float lists."""
     if not texts:
         return []
-    model = get_embedding_model()
-    vectors = model.encode(texts, batch_size=batch_size, normalize_embeddings=True)
-    return vectors.astype(np.float32).tolist()
+
+    from google.genai import types
+
+    client = _get_genai_client()
+    all_vecs: list[list[float]] = []
+
+    for start in range(0, len(texts), batch_size):
+        batch = texts[start : start + batch_size]
+        last_err: Optional[Exception] = None
+        for attempt in range(5):
+            try:
+                res = client.models.embed_content(
+                    model=config.EMBEDDING_MODEL_NAME,
+                    contents=batch,
+                    config=types.EmbedContentConfig(
+                        task_type="RETRIEVAL_DOCUMENT",
+                        output_dimensionality=config.EMBEDDING_DIM,
+                    ),
+                )
+                vecs = [list(e.values) for e in res.embeddings]
+                all_vecs.extend(vecs)
+                last_err = None
+                break
+            except Exception as exc:
+                last_err = exc
+                err_str = str(exc)
+                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                    wait_s = _parse_retry_delay_seconds(exc, default=20.0 + 10.0 * attempt)
+                else:
+                    wait_s = 2.0 * (attempt + 1)
+                logger.warning(
+                    "Embedding batch %d-%d failed (attempt %d/5); waiting %.1fs: %s",
+                    start,
+                    start + len(batch),
+                    attempt + 1,
+                    wait_s,
+                    err_str[:180],
+                )
+                time.sleep(wait_s)
+        if last_err is not None:
+            raise last_err
+
+    matrix = _l2_normalize_matrix(np.asarray(all_vecs, dtype=np.float32))
+    return matrix.tolist()
 
 
 def embed_query(query: str) -> np.ndarray:
     """Compute an L2-normalized query embedding vector as a 1D float32 array."""
-    model = get_embedding_model()
-    vec = model.encode([query], normalize_embeddings=True)[0]
-    return vec.astype(np.float32)
+    from google.genai import types
+
+    client = _get_genai_client()
+    last_err: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            res = client.models.embed_content(
+                model=config.EMBEDDING_MODEL_NAME,
+                contents=[query],
+                config=types.EmbedContentConfig(
+                    task_type="RETRIEVAL_QUERY",
+                    output_dimensionality=config.EMBEDDING_DIM,
+                ),
+            )
+            vec = np.asarray(res.embeddings[0].values, dtype=np.float32)
+            norm = float(np.linalg.norm(vec))
+            return (vec / norm).astype(np.float32) if norm > 0 else vec
+        except Exception as exc:
+            last_err = exc
+            if "429" in str(exc) or "RESOURCE_EXHAUSTED" in str(exc):
+                time.sleep(_parse_retry_delay_seconds(exc, default=10.0))
+            else:
+                time.sleep(1.0 * (attempt + 1))
+    raise last_err  # type: ignore[misc]
 
 
 def get_mongo_collection(uri_override: Optional[str] = None) -> Collection:

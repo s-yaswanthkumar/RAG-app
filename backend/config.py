@@ -17,8 +17,9 @@ MONGODB_URI: str = os.getenv("MONGODB_URI", "").strip()
 MONGODB_DB_NAME: str = os.getenv("MONGODB_DB_NAME", "GENesis_db").strip() or "GENesis_db"
 MONGODB_COLLECTION: str = os.getenv("MONGODB_COLLECTION", "RAG_app").strip() or "RAG_app"
 
-# Embeddings (local, zero rate limits)
-EMBEDDING_MODEL_NAME: str = os.getenv("EMBEDDING_MODEL_NAME", "all-MiniLM-L6-v2").strip()
+# Embeddings (Gemini Embedding API — lightweight & Vercel-compatible, zero torch/transformers)
+EMBEDDING_MODEL_NAME: str = os.getenv("EMBEDDING_MODEL_NAME", "gemini-embedding-001").strip() or "gemini-embedding-001"
+EMBEDDING_DIM: int = int(os.getenv("EMBEDDING_DIM", "768"))
 
 # Chunking parameters
 CHUNK_SIZE: int = int(os.getenv("CHUNK_SIZE", "800"))
